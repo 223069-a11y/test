@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ぷよぷよ風パズルゲーム</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            touch-action: none; /* スマホでのスワイプスクロールを防止 */
+            background-color: #0f172a;
+            color: #f8fafc;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+        }
+        canvas {
+            image-rendering: pixelated;
+        }
+        .btn-control {
+            background: linear-gradient(145deg, #334155, #1e293b);
+            border: 2px solid #475569;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+            transition: all 0.1s;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        .btn-control:active {
+            transform: translateY(2px);
+            box-shadow: 0 1px 2px rgba(0,0,0,0.3);
+        }
+    </style>
+</head>
+<body class="flex flex-col items-center justify-center h-screen w-screen">
+
+    <!-- ゲームUIコンテナ -->
+    <div class="flex flex-col items-center w-full max-w-sm px-2">
+        
+        <!-- ヘッダー / スコアボード -->
+        <div class="flex justify-between w-full mb-3 px-4 py-2 bg-slate-800 rounded-lg border-2 border-slate-700 shadow-lg">
+            <div class="flex flex-col">
+                <span class="text-xs text-slate-400 font-bold tracking-wider">SCORE</span>
+                <span id="score" class="text-2xl font-black text-yellow-400 leading-none">0</span>
+            </div>
+            <div class="flex flex-col text-right">
+                <span class="text-xs text-slate-400 font-bold tracking-wider">CHAIN</span>
+                <span id="chain" class="text-2xl font-black text-emerald-400 leading-none">0</span>
+            </div>
+        </div>
+
+        <!-- メイン画面領域 -->
+        <div class="flex gap-4 items-start relative">
+            <!-- ゲームキャンバス -->
+            <div class="p-1 bg-slate-700 rounded-lg shadow-xl relative">
+                <canvas id="gameCanvas" width="192" height="384" class="bg-slate-900 rounded"></canvas>
+                
+                <!-- オーバーレイ (スタート、ゲームオーバー) -->
+                <div id="overlay" class="absolute inset-0 bg-black bg-opacity-70 flex flex-col items-center justify-center rounded z-10">
+                    <h2 id="overlay-title" class="text-3xl font-bold mb-4 text-center text-white drop-shadow-md">PUYO PUYO<br>CLONE</h2>
+                    <button id="btn-start" class="px-6 py-3 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-full shadow-lg transform transition active:scale-95 text-lg">
+                        START
+                    </button>
+                </div>
+            </div>
+
+            <!-- サイドバー (Nextぷよ) -->
+            <div class="flex flex-col items-center">
+                <div class="p-2 bg-slate-800 rounded-lg border-2 border-slate-700 flex flex-col items-center">
+                    <span class="text-xs font-bold text-slate-400 mb-1 tracking-wider">NEXT</span>
+                    <canvas id="nextCanvas" width="64" height="128" class="bg-slate-900 rounded border border-slate-700"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <!-- コントロールボタン (モバイル用・PCでもクリック可) -->
+        <div class="grid grid-cols-4 gap-2 w-full mt-6">
+            <button id="btn-rot-l" class="btn-control py-4 rounded-xl font-bold text-xl col-span-1">⟲</button>
+            <button id="btn-rot-r" class="btn-control py-4 rounded-xl font-bold text-xl col-span-1">⟳</button>
+            <div class="col-span-2 grid grid-cols-3 gap-2">
+                <button id="btn-left" class="btn-control py-4 rounded-xl font-bold text-xl">◀</button>
+                <button id="btn-down" class="btn-control py-4 rounded-xl font-bold text-xl text-yellow-400">▼</button>
+                <button id="btn-right" class="btn-control py-4 rounded-xl font-bold text-xl">▶</button>
+            </div>
+        </div>
+        
+        <div class="mt-4 text-xs text-slate-500 text-center">
+            [PC操作] 矢印キー: 移動/落下, Z/Xキー: 回転
+        </div>
+    </div>
+
+<script>
+    // --- 設定と定数 ---
+    const COLS = 6;
+    const VISIBLE_ROWS = 12;
+    const HIDDEN_ROWS = 1;
+    const ROWS = VISIBLE_ROWS + HIDDEN_ROWS; // 13行 (0行目は非表示)
+    const CELL_SIZE = 32;
+
+    const COLORS = [
+        null, // 0は空
+        '#EF4444', // 1: Red
+        '#3B82F6', // 2: Blue
+        '#10B981', // 3: Green
+        '#F59E0B', // 4: Yellow
+        '#A855F7'  // 5: Purple
+    ];
+
+    const NUM_COLORS = 5;
+
+    // --- DOM要素 ---
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const nextCanvas = document.getElementById('nextCanvas');
+    const nextCtx = nextCanvas.getContext('2d');
+    
+    const scoreEl = document.getElementById('score');
+    const chainEl = document.getElementById('chain');
+    const overlay = document.getElementById('overlay');
+    const overlayTitle = document.getElementById('overlay-title');
+    const startBtn = document.getElementById('btn-start');
+
+    // --- ゲーム状態 ---
+    let board = [];
+    let score = 0;
+    let currentChain = 0;
+    let gameState = 'READY'; // READY, FALLING, ANIMATING, GAMEOVER
+    let nextPuyo = null;
+    let activePuyo = null;
+    let erasingPuyos = []; // [{x, y}, ...]
+
+    // タイマー・アニメーション用
+    let lastTime = 0;
+    let dropCounter = 0;
+    let isFastDrop = false;
+    let animationTimer = 0;
+
+    // --- 初期化 ---
+    function init() {
+        // ボードを空にする
+        board = Array.from({length: ROWS}, () => Array(COLS).fill(0));
+        score = 0;
+        currentChain = 0;
+        updateUI();
+        
+        nextPuyo = createRandomPuyoPair();
+        spawnPuyo();
+        
+        gameState = 'FALLING';
+        lastTime = performance.now();
+        overlay.classList.add('hidden');
+        
+        requestAnimationFrame(update);
+    }
+
+    // ランダムなぷよペアを生成
+    function createRandomPuyoPair() {
+        return {
+            color1: Math.floor(Math.random() * NUM_COLORS) + 1,
+            color2: Math.floor(Math.random() * NUM_COLORS) + 1
+        };
+    }
+
+    // 次のぷよを盤面に配置
+    function spawnPuyo() {
+        activePuyo = {
+            x: 2, y: 0, // 3列目の一番上(見えない領域)からスタート
+            color1: nextPuyo.color1,
+            color2: nextPuyo.color2,
+            rot: 0 // 0:上, 1:右, 2:下, 3:左 (puyo2の位置)
+        };
+        nextPuyo = createRandomPuyoPair();
+        drawNext();
+
+        // 出現位置が既に埋まっていたらゲームオーバー
+        if (!isValid(activePuyo.x, activePuyo.y, activePuyo.rot)) {
+            gameOver();
+        }
+    }
+
+    // ぷよ2(サテライトぷよ)の座標を計算
+    function getPuyo2Pos(puyo = activePuyo) {
+        let dx = 0, dy = 0;
+        if (puyo.rot === 0) dy = -1;
+        else if (puyo.rot === 1) dx = 1;
+        else if (puyo.rot === 2) dy = 1;
+        else if (puyo.rot === 3) dx = -1;
+        return { x: puyo.x + dx, y: puyo.y + dy };
+    }
+
+    // 配置可能かチェック (壁、床、他のぷよとの衝突)
+    function isValid(x, y, rot) {
+        // puyo1
+        if (x < 0 || x >= COLS || y >= ROWS) return false;
+        if (y >= 0 && board[y][x] !== 0) return false;
+
+        // puyo2
+        let p2 = getPuyo2Pos({x, y, rot});
+        if (p2.x < 0 || p2.x >= COLS || p2.y >= ROWS) return false;
+        if (p2.y >= 0 && board[p2.y][p2.x] !== 0) return false;
+
+        return true;
+    }
+
+    // --- 操作ロジック ---
+    function move(dir) {
+        if (gameState !== 'FALLING') return;
+        if (isValid(activePuyo.x + dir, activePuyo.y, activePuyo.rot)) {
+            activePuyo.x += dir;
+            draw();
+        }
+    }
+
+    function rotate(dir) {
+        if (gameState !== 'FALLING') return;
+        let nextRot = (activePuyo.rot + dir + 4) % 4;
+
+        if (isValid(activePuyo.x, activePuyo.y, nextRot)) {
+            activePuyo.rot = nextRot;
+        } else {
+            // 壁蹴り判定 (左右に1マスずらして回転できるか)
+            if (isValid(activePuyo.x - 1, activePuyo.y, nextRot)) {
+                activePuyo.x--;
+                activePuyo.rot = nextRot;
+            } else if (isValid(activePuyo.x + 1, activePuyo.y, nextRot)) {
+                activePuyo.x++;
+                activePuyo.rot = nextRot;
+            } else if (isValid(activePuyo.x, activePuyo.y - 1, nextRot)) {
+                // 床蹴り
+                activePuyo.y--;
+                activePuyo.rot = nextRot;
+            }
+        }
+        draw();
+    }
+
+    // 下へ1マス移動
+    function moveDown() {
+        if (gameState !== 'FALLING') return;
+
+        if (isValid(activePuyo.x, activePuyo.y + 1, activePuyo.rot)) {
+            activePuyo.y++;
+        } else {
+            // 接地した
+            fixPuyo();
+        }
+    }
+
+    // ぷよを盤面に固定する
+    function fixPuyo() {
+        gameState = 'ANIMATING'; // 操作不能にする
+        board[activePuyo.y][activePuyo.x] = activePuyo.color1;
+        let p2 = getPuyo2Pos();
+        if (p2.y >= 0) {
+            board[p2.y][p2.x] = activePuyo.color2;
+        }
+        
+        // 宙に浮いている可能性があるため一度重力をかける
+        applyGravity(); 
+        
+        draw();
+        setTimeout(processChain, 300); // 少し待ってから消去判定
+    }
+
+    // --- 消去・連鎖ロジック ---
+    function processChain() {
+        erasingPuyos = checkErase();
+
+        if (erasingPuyos.length > 0) {
+            currentChain++;
+            updateUI();
+            
+            // アニメーション描画フラグを立てる
+            animationTimer = performance.now();
+            draw(); 
+
+            // 消去エフェクト後、実際に消して落下させる
+            setTimeout(() => {
+                for (let p of erasingPuyos) {
+                    board[p.y][p.x] = 0;
+                }
+                
+                // スコア計算
+                score += erasingPuyos.length * 10 * Math.max(1, currentChain);
+                erasingPuyos = [];
+                updateUI();
+                draw();
+
+                setTimeout(() => {
+                    applyGravity();
+                    draw();
+                    // 再帰的に連鎖判定
+                    setTimeout(processChain, 400);
+                }, 200);
+
+            }, 600); // 消えるぷよを表示する時間
+        } else {
+            // 消えるものがなければ連鎖終了、次へ
+            currentChain = 0;
+            updateUI();
+            
+            // 上部が詰まっていたらゲームオーバー
+            if (board[0][2] !== 0 || board[1][2] !== 0) {
+                gameOver();
+            } else {
+                spawnPuyo();
+                gameState = 'FALLING';
+            }
+        }
+    }
+
+    // 同色の繋がりを判定
+    function checkErase() {
+        let visited = Array.from({length: ROWS}, () => Array(COLS).fill(false));
+        let toErase = [];
+
+        for (let y = 0; y < ROWS; y++) {
+            for (let x = 0; x < COLS; x++) {
+                if (board[y][x] !== 0 && !visited[y][x]) {
+                    let color = board[y][x];
+                    let connected = [];
+                    let queue = [{x, y}];
+                    visited[y][x] = true;
+
+                    while (queue.length > 0) {
+                        let p = queue.shift();
+                        connected.push(p);
+
+                        // 4方向探索
+                        let dirs = [[0, -1], [0, 1], [-1, 0], [1, 0]];
+                        for (let d of dirs) {
+                            let nx = p.x + d[0];
+                            let ny = p.y + d[1];
+                            if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS) {
+                                if (!visited[ny][nx] && board[ny][nx] === color) {
+                                    visited[ny][nx] = true;
+                                    queue.push({x: nx, y: ny});
+                                }
+                            }
+                        }
+                    }
+
+                    if (connected.length >= 4) {
+                        toErase = toErase.concat(connected);
+                    }
+                }
+            }
+        }
+        return toErase;
+    }
+
+    // 空きマスへ落下させる
+    function applyGravity() {
+        for (let x = 0; x < COLS; x++) {
+            let writeY = ROWS - 1;
+            for (let readY = ROWS - 1; readY >= 0; readY--) {
+                if (board[readY][x] !== 0) {
+                    if (writeY !== readY) {
+                        board[writeY][x] = board[readY][x];
+                        board[readY][x] = 0;
+                    }
+                    writeY--;
+                }
+            }
+        }
+    }
+
+    // --- ゲームループ・描画 ---
+    function update(time = 0) {
+        if (gameState === 'GAMEOVER' || gameState === 'READY') return;
+
+        const deltaTime = time - lastTime;
+        lastTime = time;
+
+        if (gameState === 'FALLING') {
+            // レベル(スコア)に応じて基本落下速度を上げる
+            let baseInterval = Math.max(150, 800 - Math.floor(score / 500) * 50);
+            let currentInterval = isFastDrop ? 50 : baseInterval;
+
+            dropCounter += deltaTime;
+            if (dropCounter > currentInterval) {
+                moveDown();
+                dropCounter = 0;
+            }
+        }
+
+        draw();
+        requestAnimationFrame(update);
+    }
+
+    function drawPuyoRaw(context, x, y, colorCode, u, d, l, r, isErasing) {
+        if (colorCode === 0 || colorCode == null) return;
+        
+        let cx = x * CELL_SIZE + CELL_SIZE / 2;
+        let cy = y * CELL_SIZE + CELL_SIZE / 2;
+        let radius = CELL_SIZE / 2 - 2;
+
+        context.fillStyle = COLORS[colorCode];
+        
+        // 消去アニメーション (点滅)
+        if (isErasing) {
+            if (Math.floor(performance.now() / 100) % 2 === 0) {
+                context.fillStyle = '#FFFFFF';
+            }
+        }
+
+        context.beginPath();
+        context.arc(cx, cy, radius, 0, Math.PI * 2);
+        context.fill();
+
+        // 繋がり部分の描画
+        if (u) context.fillRect(cx - radius, cy - radius, radius * 2, radius);
+        if (d) context.fillRect(cx - radius, cy, radius * 2, radius);
+        if (l) context.fillRect(cx - radius, cy - radius, radius, radius * 2);
+        if (r) context.fillRect(cx, cy - radius, radius, radius * 2);
+
+        // ハイライト (立体感)
+        if (!isErasing) {
+            context.fillStyle = 'rgba(255,255,255,0.4)';
+            context.beginPath();
+            context.arc(cx - radius * 0.3, cy - radius * 0.3, radius * 0.25, 0, Math.PI * 2);
+            context.fill();
+            
+            // 暗い影
+            context.fillStyle = 'rgba(0,0,0,0.2)';
+            context.beginPath();
+            context.arc(cx + radius * 0.3, cy + radius * 0.3, radius * 0.3, 0, Math.PI * 2);
+            context.fill();
+        }
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // 固定されたボードの描画
+        for (let y = HIDDEN_ROWS; y < ROWS; y++) {
+            for (let x = 0; x < COLS; x++) {
+                let color = board[y][x];
+                if (color !== 0) {
+                    let isErasing = erasingPuyos.some(p => p.x === x && p.y === y);
+                    let u = y > HIDDEN_ROWS && board[y-1][x] === color;
+                    let d = y < ROWS - 1 && board[y+1][x] === color;
+                    let l = x > 0 && board[y][x-1] === color;
+                    let r = x < COLS - 1 && board[y][x+1] === color;
+
+                    // 描画Y座標はずらす (HIDDEN_ROWS分)
+                    drawPuyoRaw(ctx, x, y - HIDDEN_ROWS, color, u, d, l, r, isErasing);
+                }
+            }
+        }
+
+        // 操作中のぷよの描画
+        if (gameState === 'FALLING' && activePuyo) {
+            let p1 = activePuyo;
+            let p2 = getPuyo2Pos();
+            let sameColor = p1.color1 === p1.color2;
+
+            if (p1.y >= HIDDEN_ROWS) {
+                drawPuyoRaw(ctx, p1.x, p1.y - HIDDEN_ROWS, p1.color1,
+                    sameColor && p1.rot === 0, sameColor && p1.rot === 2,
+                    sameColor && p1.rot === 3, sameColor && p1.rot === 1, false);
+            }
+            if (p2.y >= HIDDEN_ROWS) {
+                drawPuyoRaw(ctx, p2.x, p2.y - HIDDEN_ROWS, p2.color2,
+                    sameColor && p1.rot === 2, sameColor && p1.rot === 0,
+                    sameColor && p1.rot === 1, sameColor && p1.rot === 3, false);
+            }
+        }
+    }
+
+    function drawNext() {
+        nextCtx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
+        if (!nextPuyo) return;
+        let sameColor = nextPuyo.color1 === nextPuyo.color2;
+        // 中央に描画 (x:0.5, y:0.5 / y:1.5)
+        drawPuyoRaw(nextCtx, 0.5, 2.5, nextPuyo.color1, sameColor, false, false, false, false);
+        drawPuyoRaw(nextCtx, 0.5, 1.5, nextPuyo.color2, false, sameColor, false, false, false);
+    }
+
+    function updateUI() {
+        scoreEl.innerText = score;
+        chainEl.innerText = currentChain;
+        if(currentChain > 0) {
+            chainEl.classList.add('text-yellow-300', 'scale-125');
+            setTimeout(() => chainEl.classList.remove('text-yellow-300', 'scale-125'), 200);
+        }
+    }
+
+    function gameOver() {
+        gameState = 'GAMEOVER';
+        overlayTitle.innerHTML = `<span class="text-red-500">GAME OVER</span><br><span class="text-lg">SCORE: ${score}</span>`;
+        startBtn.innerText = 'RETRY';
+        overlay.classList.remove('hidden');
+    }
+
+    // --- イベントリスナー ---
+    function setFastDrop(val) { isFastDrop = val; }
+
+    // キーボード
+    document.addEventListener('keydown', e => {
+        if (gameState !== 'FALLING') return;
+        switch(e.key) {
+            case 'ArrowLeft': move(-1); break;
+            case 'ArrowRight': move(1); break;
+            case 'ArrowDown': setFastDrop(true); break;
+            case 'ArrowUp': 
+            case 'x': rotate(1); break;
+            case 'z': rotate(-1); break;
+        }
+    });
+    document.addEventListener('keyup', e => {
+        if (e.key === 'ArrowDown') setFastDrop(false);
+    });
+
+    // モバイル・マウスボタン共通バインディングヘルパー
+    function bindButton(id, actionDown, actionUp = null) {
+        const btn = document.getElementById(id);
+        if(!btn) return;
+        
+        const triggerDown = (e) => { e.preventDefault(); actionDown(); };
+        const triggerUp = (e) => { e.preventDefault(); if(actionUp) actionUp(); };
+
+        btn.addEventListener('mousedown', triggerDown);
+        btn.addEventListener('touchstart', triggerDown, {passive: false});
+        
+        if (actionUp) {
+            btn.addEventListener('mouseup', triggerUp);
+            btn.addEventListener('mouseleave', triggerUp);
+            btn.addEventListener('touchend', triggerUp, {passive: false});
+        }
+    }
+
+    bindButton('btn-left', () => move(-1));
+    bindButton('btn-right', () => move(1));
+    bindButton('btn-rot-l', () => rotate(-1));
+    bindButton('btn-rot-r', () => rotate(1));
+    bindButton('btn-down', () => setFastDrop(true), () => setFastDrop(false));
+    
+    startBtn.addEventListener('click', init);
+
+</script>
+</body>
+</html>
